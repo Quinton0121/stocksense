@@ -1,0 +1,14 @@
+name = "stocksense-worker"
+main = "src/index.ts"
+compatibility_date = "2024-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+[[kv_namespaces]]
+binding = "STOCKSENSE_KV"
+id = "2e52850124d946a0915b12c77034da38"
+
+[vars]
+# Add vars here if needed
+
+[observability]
+enabled = true

@@ -1,0 +1,7 @@
+# Cloudflare Worker temporary files
+.wrangler
+.dev.vars
+node_modules
+dist
+logs
+*.log
