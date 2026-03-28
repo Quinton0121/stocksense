@@ -1,15 +1,16 @@
 import { useState, useEffect, useCallback, useRef, useMemo, Component, type ReactNode } from 'react';
 import { BarChart2, Filter, Globe, Search as SearchIcon, Sparkles, TrendingUp, TrendingDown, AlertTriangle } from 'lucide-react';
 import ChartView from './components/Chart/ChartView';
+import SignalDecoder from './components/Chart/SignalDecoder';
 import GeminiChat from './components/GeminiChat/ChatPanel';
 import Watchlist from './components/Watchlist/Watchlist';
 import Screener from './components/Screener/Screener';
-import NewsFeed from './components/News/NewsFeed';
-import { fetchOHLCV, fetchQuote, searchTickers, type Quote, type SearchResult } from './lib/api';
+import { fetchOHLCV, fetchQuote, searchTickers, fetchNews, callGemini, type Quote, type SearchResult, type NewsItem } from './lib/api';
 import type { OHLCV } from './lib/indicators';
 import { getIndicatorSummary } from './lib/indicators';
 import type { DrawingCommand, AppAction } from './lib/chartDrawing';
-import type { AppState } from './lib/serializer';
+import { buildGeminiPayload, type AppState } from './lib/serializer';
+import { parseGeminiResponse } from './lib/chartDrawing';
 import './index.css';
 
 type Tab = 'chart' | 'screener' | 'macro';
@@ -46,6 +47,7 @@ export default function App() {
   const [timeframe, setTimeframe] = useState<Timeframe>('3M');
   const [ohlcv, setOhlcv] = useState<OHLCV[]>([]);
   const [quote, setQuote] = useState<Quote | null>(null);
+  const [news, setNews] = useState<NewsItem[]>([]);
   const [isLoadingChart, setIsLoadingChart] = useState(false);
 
   const [watchlist, setWatchlist] = useState<string[]>(DEFAULT_WATCHLIST);
@@ -54,29 +56,31 @@ export default function App() {
   const [showChat, setShowChat] = useState(false);
   const [drawings, setDrawings] = useState<DrawingCommand[]>([]);
 
-  // Bottom panel tab: news or indicators
-  const [bottomTab, setBottomTab] = useState<'news' | 'info'>('news');
+  // AI Analysis state
+  const [aiAnalysis, setAiAnalysis] = useState('');
+  const [isAiLoading, setIsAiLoading] = useState(false);
 
   // Search
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
   const [showSearch, setShowSearch] = useState(false);
-  const searchTimer = useRef<ReturnType<typeof setTimeout>>();
+  const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
-  // Indicator toggles
-  const [showEMA20, setShowEMA20] = useState(true);
-  const [showEMA50, setShowEMA50] = useState(true);
-  const [showEMA200, setShowEMA200] = useState(false);
-  const [showBB, setShowBB] = useState(false);
-  const [showRSI, setShowRSI] = useState(false);
-  const [showMACD, setShowMACD] = useState(false);
-
-  // Load chart data
+  // Load chart data + News
   useEffect(() => {
     setIsLoadingChart(true);
     setOhlcv([]);
-    Promise.all([fetchOHLCV(ticker, timeframe), fetchQuote(ticker)])
-      .then(([data, q]) => { setOhlcv(data); setQuote(q); })
+    setNews([]);
+    Promise.all([
+      fetchOHLCV(ticker, timeframe),
+      fetchQuote(ticker),
+      fetchNews(ticker)
+    ])
+      .then(([data, q, n]) => { 
+        setOhlcv(data); 
+        setQuote(q);
+        setNews(n);
+      })
       .catch(console.error)
       .finally(() => setIsLoadingChart(false));
   }, [ticker, timeframe]);
@@ -97,12 +101,20 @@ export default function App() {
     }, 300);
   }, [searchQuery]);
 
+  // Global event for SignalDecoder to open chat
+  useEffect(() => {
+    const handleOpenGemini = () => setShowChat(true);
+    window.addEventListener('openGemini', handleOpenGemini);
+    return () => window.removeEventListener('openGemini', handleOpenGemini);
+  }, []);
+
   const selectTicker = useCallback((t: string) => {
     setTicker(t.toUpperCase());
     setDrawings([]);
     setShowSearch(false);
     setSearchQuery('');
     setTab('chart');
+    setAiAnalysis('');
   }, []);
 
   const addToWatchlist = useCallback((t: string) => {
@@ -112,6 +124,46 @@ export default function App() {
   const removeFromWatchlist = useCallback((t: string) => {
     setWatchlist(prev => prev.filter(x => x !== t));
   }, []);
+
+  const indicators = useMemo(() => {
+    return ohlcv.length >= 50 ? getIndicatorSummary(ohlcv) : null;
+  }, [ohlcv]);
+
+  // App state for Gemini
+  const appState: AppState = useMemo(() => ({
+    ticker,
+    timeframe,
+    currentPrice: quote?.price ?? null,
+    priceChange: quote?.change ?? null,
+    priceChangePct: quote?.changePct ?? null,
+    indicators,
+    recentCandles: ohlcv,
+    news: news,
+    watchlist,
+  }), [ticker, timeframe, quote, indicators, ohlcv, news, watchlist]);
+
+  // Trigger AI Analysis automatically when data is ready
+  useEffect(() => {
+    if (ohlcv.length > 0 && ticker && !aiAnalysis && !isAiLoading) {
+      const getAnalysis = async () => {
+        setIsAiLoading(true);
+        try {
+          const payload = buildGeminiPayload(appState, "Perform a 'Natural Language Decoder' analysis of this chart. Focus on translating MACD and RSI into normal language and correlate with news.", [], false, ohlcv);
+          const rawResponse = await callGemini({ ...payload, teachingMode: false });
+          const parsed = parseGeminiResponse(rawResponse);
+          setAiAnalysis(parsed.message);
+          if (parsed.drawings.length > 0) setDrawings(prev => [...prev, ...parsed.drawings]);
+        } catch (err: any) {
+          console.error("AI Analysis failed:", err);
+          const errorMessage = err.message || "Unknown error occurred";
+          setAiAnalysis(`⚠️ AI 分析失敗: ${errorMessage}\n\n請確保後台 Worker 正在運行，或檢查 API Key 是否正確。`);
+        } finally {
+          setIsAiLoading(false);
+        }
+      };
+      getAnalysis();
+    }
+  }, [ohlcv.length, ticker, aiAnalysis, isAiLoading, appState]);
 
   // Gemini action handler
   const handleGeminiAction = useCallback((action: AppAction) => {
@@ -123,35 +175,13 @@ export default function App() {
         selectTicker(action.ticker);
         break;
       case 'add_indicator':
-        if (action.name === 'RSI') setShowRSI(true);
-        if (action.name === 'MACD') setShowMACD(true);
-        if (action.name === 'BB') setShowBB(true);
-        if (action.name === 'EMA20') setShowEMA20(true);
-        if (action.name === 'EMA50') setShowEMA50(true);
-        if (action.name === 'EMA200') setShowEMA200(true);
+        // TradingView widget handles indicators now
         break;
       case 'add_to_watchlist':
         addToWatchlist(action.ticker);
         break;
     }
   }, [selectTicker, addToWatchlist]);
-
-  const indicators = useMemo(() => {
-    return ohlcv.length >= 50 ? getIndicatorSummary(ohlcv) : null;
-  }, [ohlcv]);
-
-  // App state for Gemini
-  const appState: AppState = {
-    ticker,
-    timeframe,
-    currentPrice: quote?.price ?? null,
-    priceChange: quote?.change ?? null,
-    priceChangePct: quote?.changePct ?? null,
-    indicators,
-    recentCandles: ohlcv,
-    news: [],
-    watchlist,
-  };
 
   const isUp = (quote?.change ?? 0) >= 0;
 
@@ -191,7 +221,7 @@ export default function App() {
         {/* Nav tabs */}
         <nav className="nav-tabs">
           <button className={`nav-tab ${tab === 'chart' ? 'active' : ''}`} onClick={() => setTab('chart')}>
-            <BarChart2 size={12} /> Chart
+            <BarChart2 size={12} /> Narrative
           </button>
           <button className={`nav-tab ${tab === 'screener' ? 'active' : ''}`} onClick={() => setTab('screener')}>
             <Filter size={12} /> Screener
@@ -220,109 +250,77 @@ export default function App() {
       {/* ─── Main ────────────────────────────────────────────────────────────── */}
       <main className="app-main">
         {tab === 'chart' && (
-          <div style={{ display: 'flex', flexDirection: 'column', flex: 1, overflow: 'hidden' }}>
-            {/* Toolbar */}
-            <div className="chart-toolbar">
-              <div className="ticker-display">
-                <span className="ticker-symbol">{ticker}</span>
-                {quote && (
-                  <>
-                    <span className={`ticker-price ${isUp ? 'positive' : 'negative'}`}>
-                      ${quote.price.toFixed(2)}
-                    </span>
-                    <span className={`ticker-change-badge ${isUp ? 'positive' : 'negative'}`}>
-                      {isUp ? <TrendingUp size={10} style={{ display: 'inline', marginRight: 2 }} /> : <TrendingDown size={10} style={{ display: 'inline', marginRight: 2 }} />}
-                      {quote.change >= 0 ? '+' : ''}{quote.change.toFixed(2)} ({quote.changePct >= 0 ? '+' : ''}{quote.changePct.toFixed(2)}%)
-                    </span>
-                  </>
-                )}
-              </div>
+          <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
+            {/* New Signal Decoder Panel */}
+            <SignalDecoder 
+              appState={appState} 
+              data={ohlcv} 
+              aiAnalysis={aiAnalysis} 
+              isLoading={isAiLoading || isLoadingChart} 
+            />
 
-              <div className="indicator-btns">
-                <button className={`ind-btn ${showEMA20 ? 'active' : ''}`} onClick={() => setShowEMA20(v => !v)} style={{ color: showEMA20 ? '#f7c948' : undefined, borderColor: showEMA20 ? 'rgba(247,201,72,0.4)' : undefined }}>EMA20</button>
-                <button className={`ind-btn ${showEMA50 ? 'active' : ''}`} onClick={() => setShowEMA50(v => !v)} style={{ color: showEMA50 ? 'var(--accent)' : undefined, borderColor: showEMA50 ? 'rgba(79,142,247,0.4)' : undefined }}>EMA50</button>
-                <button className={`ind-btn ${showEMA200 ? 'active' : ''}`} onClick={() => setShowEMA200(v => !v)} style={{ color: showEMA200 ? 'var(--purple)' : undefined, borderColor: showEMA200 ? 'rgba(167,139,250,0.4)' : undefined }}>EMA200</button>
-                <button className={`ind-btn ${showBB ? 'active' : ''}`} onClick={() => setShowBB(v => !v)}>BB</button>
-              </div>
+            {/* Chart Area */}
+            <div style={{ display: 'flex', flexDirection: 'column', flex: 1, overflow: 'hidden' }}>
+              <div className="chart-toolbar">
+                <div className="ticker-display">
+                  <span className="ticker-symbol">{ticker}</span>
+                  {quote && (
+                    <>
+                      <span className={`ticker-price ${isUp ? 'positive' : 'negative'}`}>
+                        ${quote.price.toFixed(2)}
+                      </span>
+                      <span className={`ticker-change-badge ${isUp ? 'positive' : 'negative'}`}>
+                        {isUp ? <TrendingUp size={10} style={{ display: 'inline', marginRight: 2 }} /> : <TrendingDown size={10} style={{ display: 'inline', marginRight: 2 }} />}
+                        {quote.change >= 0 ? '+' : ''}{quote.change.toFixed(2)} ({quote.changePct >= 0 ? '+' : ''}{quote.changePct.toFixed(2)}%)
+                      </span>
+                    </>
+                  )}
+                </div>
 
-              <div className="timeframe-btns">
-                {TIMEFRAMES.map(tf => (
-                  <button key={tf} className={`tf-btn ${timeframe === tf ? 'active' : ''}`} onClick={() => setTimeframe(tf)}>{tf}</button>
-                ))}
-              </div>
-            </div>
+                <div className="indicator-btns">
+                  <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>Use internal TradingView tools for indicators &amp; drawing</span>
+                </div>
 
-            {/* Chart + Chat layout */}
-            <div className="main-content" style={{ flex: 1, overflow: 'hidden' }}>
-              <div className="chart-area">
-                {isLoadingChart ? (
-                  <div className="loading-center">
-                    <div className="spinner" />
-                    <span>Loading {ticker}…</span>
-                  </div>
-                ) : ohlcv.length > 0 ? (
-                  <ChartView
-                    data={ohlcv}
-                    drawings={drawings}
-                    showEMA20={showEMA20}
-                    showEMA50={showEMA50}
-                    showEMA200={showEMA200}
-                    showBB={showBB}
-                    showRSI={showRSI}
-                    showMACD={showMACD}
-                  />
-                ) : (
-                  <div className="loading-center">
-                    <BarChart2 size={40} style={{ color: 'var(--border-bright)' }} />
-                    <span>No data available for {ticker}</span>
-                    <span style={{ fontSize: 11 }}>Make sure the Worker is running</span>
-                  </div>
-                )}
-
-                {/* Bottom panel: News + indicators */}
-                <div style={{ borderTop: '1px solid var(--border)', maxHeight: 220, overflow: 'hidden', display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
-                  <div className="panel-tabs">
-                    <button className={`panel-tab ${bottomTab === 'news' ? 'active' : ''}`} onClick={() => setBottomTab('news')}>
-                      📰 News
-                    </button>
-                    <button className={`panel-tab ${bottomTab === 'info' ? 'active' : ''}`} onClick={() => setBottomTab('info')}>
-                      📊 Indicators
-                    </button>
-                  </div>
-                  <div style={{ flex: 1, overflow: 'auto', padding: 12 }}>
-                    {bottomTab === 'news' && <NewsFeed ticker={ticker} />}
-                    {bottomTab === 'info' && appState.indicators && (
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                        {[
-                          { label: 'RSI(14)', value: `${appState.indicators.rsi}`, sub: appState.indicators.rsiSignal, color: appState.indicators.rsiSignal === 'oversold' ? 'var(--green)' : appState.indicators.rsiSignal === 'overbought' ? 'var(--red)' : 'var(--text-secondary)' },
-                          { label: 'MACD', value: appState.indicators.macdSignal, sub: '', color: appState.indicators.macdSignal?.includes('bullish') ? 'var(--green)' : 'var(--red)' },
-                          { label: 'BB Position', value: appState.indicators.bbPosition, sub: '', color: 'var(--text-secondary)' },
-                          { label: 'EMA Trend', value: appState.indicators.ema20aboveEMA50 ? 'Bullish' : 'Bearish', sub: `Price ${appState.indicators.priceVsEMA20} vs EMA20`, color: appState.indicators.ema20aboveEMA50 ? 'var(--green)' : 'var(--red)' },
-                        ].map(item => (
-                          <div key={item.label} style={{ background: 'var(--bg-raised)', border: '1px solid var(--border)', borderRadius: 8, padding: '8px 12px', minWidth: 120 }}>
-                            <div style={{ fontSize: 10, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.8px', marginBottom: 4 }}>{item.label}</div>
-                            <div style={{ fontSize: 15, fontWeight: 700, fontFamily: 'JetBrains Mono', color: item.color }}>{item.value}</div>
-                            {item.sub && <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 2 }}>{item.sub}</div>}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
+                <div className="timeframe-btns">
+                  {TIMEFRAMES.map(tf => (
+                    <button key={tf} className={`tf-btn ${timeframe === tf ? 'active' : ''}`} onClick={() => setTimeframe(tf)}>{tf}</button>
+                  ))}
                 </div>
               </div>
 
-              {/* Gemini Chat panel */}
-              {showChat && (
-                <GeminiChat
-                  appState={appState}
-                  data={ohlcv}
-                  onClose={() => setShowChat(false)}
-                  onDrawings={newDrawings => setDrawings(prev => [...prev, ...newDrawings])}
-                  onAction={handleGeminiAction}
-                  onClearDrawings={() => setDrawings([])}
-                  hasDrawings={drawings.length > 0}
-                />
-              )}
+              <div className="main-content" style={{ flex: 1, overflow: 'hidden' }}>
+                <div className="chart-area">
+                  {isLoadingChart ? (
+                    <div className="loading-center">
+                      <div className="spinner" />
+                      <span>Loading {ticker}…</span>
+                    </div>
+                  ) : ohlcv.length > 0 ? (
+                    <ChartView
+                      ticker={ticker}
+                      drawings={drawings}
+                    />
+                  ) : (
+                    <div className="loading-center">
+                      <BarChart2 size={40} style={{ color: 'var(--border-bright)' }} />
+                      <span>No data available for {ticker}</span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Gemini Chat panel (overlay/side) */}
+                {showChat && (
+                  <GeminiChat
+                    appState={appState}
+                    data={ohlcv}
+                    onClose={() => setShowChat(false)}
+                    onDrawings={newDrawings => setDrawings(prev => [...prev, ...newDrawings])}
+                    onAction={handleGeminiAction}
+                    onClearDrawings={() => setDrawings([])}
+                    hasDrawings={drawings.length > 0}
+                  />
+                )}
+              </div>
             </div>
           </div>
         )}

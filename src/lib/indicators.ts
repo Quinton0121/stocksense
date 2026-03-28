@@ -175,6 +175,36 @@ export function detectSignals(data: OHLCV[]): Signal[] {
   return signals;
 }
 
+// ─── Custom Expression ───────────────────────────────────────────────────────
+export function calcCustomExpression(data: OHLCV[], expression: string): LinePoint[] {
+  if (data.length === 0 || !expression.trim()) return [];
+  
+  // Basic security/sanitization: only allow math, numbers, and OHLCV keywords
+  const validExpression = expression.toLowerCase()
+    .replace(/\b(open|high|low|close|volume)\b/g, 'v.$0')
+    .replace(/[^-+*/().0-9v. \t]/g, '');
+
+  const result: LinePoint[] = [];
+  try {
+    // Create a function once for performance
+    const evaluator = new Function('v', `return ${validExpression};`);
+    
+    for (const bar of data) {
+      try {
+        const val = evaluator(bar);
+        if (typeof val === 'number' && !isNaN(val)) {
+          result.push({ time: bar.time, value: val });
+        }
+      } catch {
+        // Skip bars that fail (e.g. division by zero)
+      }
+    }
+  } catch (e) {
+    console.error("Invalid custom expression:", e);
+  }
+  return result;
+}
+
 // ─── Current indicator summary (for Gemini context) ───────────────────────────
 export function getIndicatorSummary(data: OHLCV[]) {
   if (data.length < 50) return null; // Increased buffer for safety

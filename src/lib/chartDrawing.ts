@@ -4,7 +4,8 @@ export type DrawingCommand =
   | { type: 'hline'; price: number; color: string; label: string; lineStyle?: 'solid' | 'dashed' | 'dotted' }
   | { type: 'zone'; priceLow: number; priceHigh: number; color: string; label: string }
   | { type: 'arrow'; time: number; price: number; direction: 'up' | 'down'; label: string; color: string }
-  | { type: 'label'; time: number; price: number; text: string };
+  | { type: 'label'; time: number; price: number; text: string }
+  | { type: 'marker'; time: number; position: 'aboveBar' | 'belowBar'; shape: 'circle' | 'square' | 'arrowUp' | 'arrowDown'; text?: string; color: string; size?: number };
 
 export type AppAction =
   | { type: 'set_timeframe'; value: string }

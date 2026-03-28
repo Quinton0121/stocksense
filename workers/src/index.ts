@@ -196,6 +196,8 @@ async function callGemini(body: { systemInstruction: string; context: string; us
     },
   ];
 
+  console.log(`[Worker] Calling Gemini (2.5 Flash) for ${body.userMessage.slice(0, 50)}...`);
+
   const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -204,15 +206,23 @@ async function callGemini(body: { systemInstruction: string; context: string; us
       contents,
       generationConfig: {
         temperature: 0.7,
-        maxOutputTokens: 2048,
-        responseMimeType: 'application/json',
+        maxOutputTokens: 4096,
+        // responseMimeType: 'application/json', // REMOVED for better stability
       },
     }),
+    // @ts-ignore
+    signal: AbortSignal.timeout(25000), 
   });
 
+  console.log(`[Worker] Gemini Response Status: ${res.status}`);
+
   if (!res.ok) {
-    const errData = await res.json() as any;
-    const message = errData?.error?.message || res.statusText;
+    let message = res.statusText;
+    try {
+      const errData = await res.json() as any;
+      console.error(`[Worker] Gemini Error Body:`, JSON.stringify(errData));
+      message = errData?.error?.message || message;
+    } catch { /* ignore parse error */ }
     throw new Error(`Gemini API Error: ${message}`);
   }
 
