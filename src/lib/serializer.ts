@@ -34,6 +34,12 @@ export function serializeAppState(state: AppState): string {
     lines.push(`- Bollinger Bands position: ${indicators.bbPosition}`);
     lines.push(`- EMA20 vs EMA50: ${indicators.ema20aboveEMA50 ? 'EMA20 ABOVE (bullish bias)' : 'EMA20 BELOW (bearish bias)'}`);
     lines.push(`- Price vs EMA20: ${indicators.priceVsEMA20}`);
+    lines.push(`- ADX (Trend Strength): ${indicators.adx} (Strength > 25 is trending)`);
+    lines.push(`- MFI (Money Flow): ${indicators.mfi}`);
+    lines.push(`- Stoch (K/D): ${indicators.stochK}/${indicators.stochD}`);
+    lines.push(`- VWAP Gap: ${indicators.vwapPriceGap}`);
+    lines.push(`- Williams %R: ${indicators.williamsR}`);
+    lines.push(`- ATR (Volatility): ${indicators.atr}`);
   } else {
     lines.push(`- Not enough data for indicators`);
   }
@@ -104,4 +110,32 @@ export function buildGeminiPayload(
 - 每一項分析都要有 context 入面嘅數據支持。`;
 
   return { systemInstruction, context, userMessage, history };
+}
+
+/**
+ * Serializes a sliding window of data for the AI Strategy Lab.
+ * Includes OHLCV and technical indicators in a compact format.
+ */
+export function serializeDataWindow(data: OHLCV[], ticker: string): string {
+  if (data.length === 0) return "No data available";
+
+  const lastBar = data[data.length - 1];
+  const summary = getIndicatorSummary(data);
+
+  const lines = [
+    `Context for Ticker: ${ticker}`,
+    `Latest Bar: ${new Date(lastBar.time * 1000).toISOString().split('T')[0]} | C=${lastBar.close.toFixed(2)} V=${(lastBar.volume / 1000000).toFixed(1)}M`,
+    `Indicators: RSI=${summary?.rsi || 'N/A'}, MACD=${summary?.macdSignal || 'N/A'}, BB=${summary?.bbPosition || 'N/A'}, ADX=${summary?.adx || 'N/A'}, MFI=${summary?.mfi || 'N/A'}, Stoch=${summary?.stochK || 'N/A'}/${summary?.stochD || 'N/A'}, VWAP_Gap=${summary?.vwapPriceGap || 'N/A'}, WilliamsR=${summary?.williamsR || 'N/A'}, ATR=${summary?.atr || 'N/A'}`,
+    `Trend: Price is ${summary?.priceVsEMA20} from EMA20, EMA20 > EMA50 is ${summary?.ema20aboveEMA50}`,
+    ``,
+    `Recent 15 Price Points (Date: Open/High/Low/Close/Vol):`,
+  ];
+
+  const recent = data.slice(-15);
+  for (const b of recent) {
+    const d = new Date(b.time * 1000).toISOString().split('T')[0];
+    lines.push(`${d}: ${b.open.toFixed(2)}/${b.high.toFixed(2)}/${b.low.toFixed(2)}/${b.close.toFixed(2)} | ${(b.volume / 1000000).toFixed(1)}M`);
+  }
+
+  return lines.join('\n');
 }

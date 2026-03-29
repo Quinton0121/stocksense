@@ -112,6 +112,128 @@ export function calcBollingerBands(data: OHLCV[], period = 20, stdMultiplier = 2
   }
   return result;
 }
+// ─── ATR (Average True Range) ────────────────────────────────────────────────
+export function calcATR(data: OHLCV[], period = 14): LinePoint[] {
+  if (data.length < period) return [];
+  const tr: number[] = [data[0].high - data[0].low];
+  for (let i = 1; i < data.length; i++) {
+    const hl = data[i].high - data[i].low;
+    const hc = Math.abs(data[i].high - data[i - 1].close);
+    const lc = Math.abs(data[i].low - data[i - 1].close);
+    tr.push(Math.max(hl, hc, lc));
+  }
+  const result: LinePoint[] = [];
+  let atr = tr.slice(0, period).reduce((s, v) => s + v, 0) / period;
+  result.push({ time: data[period - 1].time, value: atr });
+  for (let i = period; i < tr.length; i++) {
+    atr = (atr * (period - 1) + tr[i]) / period;
+    result.push({ time: data[i].time, value: atr });
+  }
+  return result;
+}
+
+// ─── Stochastic Oscillator ───────────────────────────────────────────────────
+export interface StochPoint { time: number; k: number; d: number }
+export function calcStochastic(data: OHLCV[], kPeriod = 14, dPeriod = 3): StochPoint[] {
+  if (data.length < kPeriod) return [];
+  const kLine: LinePoint[] = [];
+  for (let i = kPeriod - 1; i < data.length; i++) {
+    const slice = data.slice(i - kPeriod + 1, i + 1);
+    const highestHigh = Math.max(...slice.map(d => d.high));
+    const lowestLow = Math.min(...slice.map(d => d.low));
+    const k = ((data[i].close - lowestLow) / (highestHigh - lowestLow)) * 100;
+    kLine.push({ time: data[i].time, value: isNaN(k) ? 50 : k });
+  }
+  if (kLine.length < dPeriod) return [];
+  const result: StochPoint[] = [];
+  for (let i = dPeriod - 1; i < kLine.length; i++) {
+    const d = kLine.slice(i - dPeriod + 1, i + 1).reduce((s, d) => s + d.value, 0) / dPeriod;
+    result.push({ time: kLine[i].time, k: kLine[i].value, d });
+  }
+  return result;
+}
+
+// ─── ADX (Average Directional Index) ──────────────────────────────────────────
+export function calcADX(data: OHLCV[], period = 14): LinePoint[] {
+  if (data.length < period * 2) return [];
+  const tr: number[] = [];
+  const dmPlus: number[] = [];
+  const dmMinus: number[] = [];
+  for (let i = 1; i < data.length; i++) {
+    const hl = data[i].high - data[i].low;
+    const hc = Math.abs(data[i].high - data[i - 1].close);
+    const lc = Math.abs(data[i].low - data[i - 1].close);
+    tr.push(Math.max(hl, hc, lc));
+    const moveUp = data[i].high - data[i - 1].high;
+    const moveDown = data[i - 1].low - data[i].low;
+    dmPlus.push(moveUp > moveDown && moveUp > 0 ? moveUp : 0);
+    dmMinus.push(moveDown > moveUp && moveDown > 0 ? moveDown : 0);
+  }
+  let smTR = tr.slice(0, period).reduce((s, v) => s + v, 0);
+  let smDMPlus = dmPlus.slice(0, period).reduce((s, v) => s + v, 0);
+  let smDMMinus = dmMinus.slice(0, period).reduce((s, v) => s + v, 0);
+  const dx: number[] = [];
+  for (let i = period; i < tr.length; i++) {
+    const diPlus = (smDMPlus / smTR) * 100;
+    const diMinus = (smDMMinus / smTR) * 100;
+    dx.push(Math.abs(diPlus - diMinus) / (diPlus + diMinus) * 100);
+    smTR = smTR - (smTR / period) + tr[i];
+    smDMPlus = smDMPlus - (smDMPlus / period) + dmPlus[i];
+    smDMMinus = smDMMinus - (smDMMinus / period) + dmMinus[i];
+  }
+  const result: LinePoint[] = [];
+  let adx = dx.slice(0, period).reduce((s, v) => s + v, 0) / period;
+  for (let i = period; i < dx.length; i++) {
+    adx = (adx * (period - 1) + dx[i]) / period;
+    result.push({ time: data[i + period].time, value: adx });
+  }
+  return result;
+}
+
+// ─── MFI (Money Flow Index) ───────────────────────────────────────────────────
+export function calcMFI(data: OHLCV[], period = 14): LinePoint[] {
+  if (data.length < period + 1) return [];
+  const typPrices = data.map(d => (d.high + d.low + d.close) / 3);
+  const rawMoneyFlow = typPrices.map((p, i) => p * data[i].volume);
+  const result: LinePoint[] = [];
+  for (let i = period; i < data.length; i++) {
+    let posFlow = 0; let negFlow = 0;
+    for (let j = i - period + 1; j <= i; j++) {
+      if (typPrices[j] > typPrices[j - 1]) posFlow += rawMoneyFlow[j];
+      else if (typPrices[j] < typPrices[j - 1]) negFlow += rawMoneyFlow[j];
+    }
+    const mfr = negFlow === 0 ? 100 : posFlow / negFlow;
+    result.push({ time: data[i].time, value: 100 - (100 / (1 + mfr)) });
+  }
+  return result;
+}
+
+// ─── VWAP (Volume Weighted Average Price) ─────────────────────────────────────
+export function calcVWAP(data: OHLCV[]): LinePoint[] {
+  const result: LinePoint[] = [];
+  let totalPV = 0; let totalV = 0;
+  for (const bar of data) {
+    const avg = (bar.high + bar.low + bar.close) / 3;
+    totalPV += avg * bar.volume;
+    totalV += bar.volume;
+    result.push({ time: bar.time, value: totalPV / totalV });
+  }
+  return result;
+}
+
+// ─── Williams %R ─────────────────────────────────────────────────────────────
+export function calcWilliamsR(data: OHLCV[], period = 14): LinePoint[] {
+  if (data.length < period) return [];
+  const result: LinePoint[] = [];
+  for (let i = period - 1; i < data.length; i++) {
+    const slice = data.slice(i - period + 1, i + 1);
+    const high = Math.max(...slice.map(d => d.high));
+    const low = Math.min(...slice.map(d => d.low));
+    const wr = ((high - data[i].close) / (high - low)) * -100;
+    result.push({ time: data[i].time, value: isNaN(wr) ? -50 : wr });
+  }
+  return result;
+}
 
 // ─── Signal Detection ──────────────────────────────────────────────────────────
 export type SignalType = 'oversold' | 'overbought' | 'golden_cross' | 'death_cross' | 'macd_bullish' | 'macd_bearish' | 'bb_squeeze';
@@ -207,19 +329,31 @@ export function calcCustomExpression(data: OHLCV[], expression: string): LinePoi
 
 // ─── Current indicator summary (for Gemini context) ───────────────────────────
 export function getIndicatorSummary(data: OHLCV[]) {
-  if (data.length < 50) return null; // Increased buffer for safety
+  if (data.length < 50) return null;
   const rsi = calcRSI(data);
   const ema20 = calcEMA(data, 20);
   const ema50 = calcEMA(data, 50);
   const macd = calcMACD(data);
   const bb = calcBollingerBands(data);
+  const atr = calcATR(data);
+  const stoch = calcStochastic(data);
+  const adx = calcADX(data);
+  const mfi = calcMFI(data);
+  const vwap = calcVWAP(data);
+  const wr = calcWilliamsR(data);
 
+  const lastClose = data[data.length - 1]?.close;
   const lastRSI = rsi[rsi.length - 1]?.value;
   const lastEMA20 = ema20[ema20.length - 1]?.value;
   const lastEMA50 = ema50[ema50.length - 1]?.value;
   const lastMACD = macd[macd.length - 1];
   const lastBB = bb[bb.length - 1];
-  const lastClose = data[data.length - 1]?.close;
+  const lastATR = atr[atr.length - 1]?.value;
+  const lastStoch = stoch[stoch.length - 1];
+  const lastADX = adx[adx.length - 1]?.value;
+  const lastMFI = mfi[mfi.length - 1]?.value;
+  const lastVWAP = vwap[vwap.length - 1]?.value;
+  const lastWR = wr[wr.length - 1]?.value;
 
   let macdSignal = 'neutral';
   if (lastMACD) {
@@ -244,5 +378,12 @@ export function getIndicatorSummary(data: OHLCV[]) {
     priceVsEMA20: lastEMA20 && lastClose ? ((lastClose - lastEMA20) / lastEMA20 * 100).toFixed(1) + '%' : null,
     macdSignal,
     bbPosition,
+    atr: lastATR ? Math.round(lastATR * 100) / 100 : null,
+    stochK: lastStoch ? Math.round(lastStoch.k * 10) / 10 : null,
+    stochD: lastStoch ? Math.round(lastStoch.d * 10) / 10 : null,
+    adx: lastADX ? Math.round(lastADX * 10) / 10 : null,
+    mfi: lastMFI ? Math.round(lastMFI * 10) / 10 : null,
+    vwapPriceGap: lastVWAP && lastClose ? ((lastClose - lastVWAP) / lastVWAP * 100).toFixed(2) + '%' : null,
+    williamsR: lastWR ? Math.round(lastWR * 10) / 10 : null,
   };
 }

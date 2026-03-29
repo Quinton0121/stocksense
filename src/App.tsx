@@ -5,6 +5,7 @@ import SignalDecoder from './components/Chart/SignalDecoder';
 import GeminiChat from './components/GeminiChat/ChatPanel';
 import Watchlist from './components/Watchlist/Watchlist';
 import Screener from './components/Screener/Screener';
+import StrategyLab from './components/Strategy/StrategyLab';
 import { fetchOHLCV, fetchQuote, searchTickers, fetchNews, callGemini, type Quote, type SearchResult, type NewsItem } from './lib/api';
 import type { OHLCV } from './lib/indicators';
 import { getIndicatorSummary } from './lib/indicators';
@@ -13,7 +14,7 @@ import { buildGeminiPayload, type AppState } from './lib/serializer';
 import { parseGeminiResponse } from './lib/chartDrawing';
 import './index.css';
 
-type Tab = 'chart' | 'screener' | 'macro';
+type Tab = 'chart' | 'screener' | 'macro' | 'strategy';
 type Timeframe = '1D' | '1W' | '1M' | '3M' | '1Y' | '5Y';
 const TIMEFRAMES: Timeframe[] = ['1D', '1W', '1M', '3M', '1Y', '5Y'];
 
@@ -229,6 +230,9 @@ export default function App() {
           <button className={`nav-tab ${tab === 'macro' ? 'active' : ''}`} onClick={() => setTab('macro')}>
             <Globe size={12} /> Macro
           </button>
+          <button className={`nav-tab ${tab === 'strategy' ? 'active' : ''}`} onClick={() => setTab('strategy')}>
+            <Sparkles size={12} /> Strategy Lab
+          </button>
         </nav>
 
         <button className={`gemini-btn ${showChat ? 'active' : ''}`} onClick={() => setShowChat(c => !c)}>
@@ -335,6 +339,8 @@ export default function App() {
             </div>
           </div>
         )}
+
+        {tab === 'strategy' && <StrategyLab ticker={ticker} data={ohlcv} />}
       </main>
     </div>
     </ErrorBoundary>

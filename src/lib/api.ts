@@ -4,7 +4,17 @@
 
 import type { OHLCV } from './indicators';
 
-const WORKER_URL = import.meta.env.VITE_WORKER_URL || 'http://localhost:8787';
+const WORKER_URL = (globalThis as any).process?.env?.VITE_WORKER_URL || 'http://localhost:8787';
+// Use import.meta.env if available (Vite), otherwise fallback to process.env (Node)
+const getWorkerUrl = () => {
+  try {
+    return import.meta.env.VITE_WORKER_URL || WORKER_URL;
+  } catch {
+    return WORKER_URL;
+  }
+};
+
+const FINAL_WORKER_URL = getWorkerUrl();
 
 // ─── Intervals mapping ─────────────────────────────────────────────────────────
 const TIMEFRAME_MAP: Record<string, { interval: string; range: string }> = {
@@ -12,14 +22,14 @@ const TIMEFRAME_MAP: Record<string, { interval: string; range: string }> = {
   '1W': { interval: '60m', range: '5d' },
   '1M': { interval: '1d',  range: '1mo' },
   '3M': { interval: '1d',  range: '3mo' },
-  '1Y': { interval: '1wk', range: '1y' },
+  '1Y': { interval: '1d',  range: '1y' },
   '5Y': { interval: '1mo', range: '5y' },
 };
 
 // ─── OHLCV ────────────────────────────────────────────────────────────────────
 export async function fetchOHLCV(ticker: string, timeframe: string): Promise<OHLCV[]> {
   const tf = TIMEFRAME_MAP[timeframe] || TIMEFRAME_MAP['3M'];
-  const res = await fetch(`${WORKER_URL}/ohlcv?ticker=${ticker}&interval=${tf.interval}&range=${tf.range}`);
+  const res = await fetch(`${FINAL_WORKER_URL}/ohlcv?ticker=${ticker}&interval=${tf.interval}&range=${tf.range}`);
   if (!res.ok) throw new Error(`OHLCV fetch failed: ${res.status}`);
   const data = await res.json() as OHLCV[];
   return data.sort((a, b) => a.time - b.time);
@@ -38,7 +48,7 @@ export interface Quote {
 }
 
 export async function fetchQuote(ticker: string): Promise<Quote> {
-  const res = await fetch(`${WORKER_URL}/quote?ticker=${ticker}`);
+  const res = await fetch(`${FINAL_WORKER_URL}/quote?ticker=${ticker}`);
   if (!res.ok) throw new Error(`Quote fetch failed: ${res.status}`);
   return res.json();
 }
@@ -53,7 +63,7 @@ export interface SearchResult {
 
 export async function searchTickers(query: string): Promise<SearchResult[]> {
   if (!query || query.length < 1) return [];
-  const res = await fetch(`${WORKER_URL}/search?q=${encodeURIComponent(query)}`);
+  const res = await fetch(`${FINAL_WORKER_URL}/search?q=${encodeURIComponent(query)}`);
   if (!res.ok) return [];
   return res.json();
 }
@@ -69,7 +79,7 @@ export interface NewsItem {
 }
 
 export async function fetchNews(ticker: string): Promise<NewsItem[]> {
-  const res = await fetch(`${WORKER_URL}/news?ticker=${ticker}`);
+  const res = await fetch(`${FINAL_WORKER_URL}/news?ticker=${ticker}`);
   if (!res.ok) return [];
   return res.json();
 }
@@ -98,7 +108,7 @@ export interface ScreenerResult {
 export async function runScreener(filters: ScreenerFilters): Promise<ScreenerResult[]> {
   const params = new URLSearchParams();
   Object.entries(filters).forEach(([k, v]) => v !== undefined && params.set(k, String(v)));
-  const res = await fetch(`${WORKER_URL}/screener?${params}`);
+  const res = await fetch(`${FINAL_WORKER_URL}/screener?${params}`);
   if (!res.ok) return [];
   return res.json();
 }
@@ -113,7 +123,7 @@ export interface MacroItem {
 }
 
 export async function fetchMacro(): Promise<MacroItem[]> {
-  const res = await fetch(`${WORKER_URL}/macro`);
+  const res = await fetch(`${FINAL_WORKER_URL}/macro`);
   if (!res.ok) return [];
   return res.json();
 }
@@ -126,7 +136,7 @@ export async function callGemini(payload: {
   history: Array<{ role: 'user' | 'model'; content: string }>;
   teachingMode: boolean;
 }): Promise<string> {
-  const res = await fetch(`${WORKER_URL}/gemini`, {
+  const res = await fetch(`${FINAL_WORKER_URL}/gemini`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -137,4 +147,43 @@ export async function callGemini(payload: {
   }
   const data = await res.json() as { response: string };
   return data.response;
+}
+
+// ─── AI Strategy Agent ───────────────────────────────────────────────────────
+export interface StrategyDecision {
+  action: 'BUY' | 'SELL' | 'HOLD';
+  confidence: number;
+  rationale: string;
+  tp?: number;
+  sl?: number;
+}
+
+export async function callAiStrategy(payload: {
+  systemInstruction: string;
+  context: string;
+  userMessage: string;
+}): Promise<StrategyDecision> {
+  const res = await fetch(`${FINAL_WORKER_URL}/gemini`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ...payload,
+      history: [],
+      teachingMode: false,
+    }),
+  });
+  
+  if (!res.ok) {
+    const err = await res.text();
+    throw new Error(`AI Strategy API error: ${err}`);
+  }
+  
+  const data = await res.json() as { response: string };
+  try {
+    const cleaned = data.response.replace(/```json/g, '').replace(/```/g, '').trim();
+    return JSON.parse(cleaned) as StrategyDecision;
+  } catch (e) {
+    console.error("Failed to parse AI Strategy decision:", data.response);
+    throw new Error("Invalid AI Strategy response format");
+  }
 }
