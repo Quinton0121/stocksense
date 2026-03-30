@@ -45,6 +45,7 @@ export interface Quote {
   name: string;
   marketCap?: number;
   peRatio?: number;
+  isStale?: boolean;
 }
 
 export async function fetchQuote(ticker: string): Promise<Quote> {
@@ -185,5 +186,92 @@ export async function callAiStrategy(payload: {
   } catch (e) {
     console.error("Failed to parse AI Strategy decision:", data.response);
     throw new Error("Invalid AI Strategy response format");
+  }
+}
+
+// ─── Paper Trading ────────────────────────────────────────────────────────────
+export interface PaperTrade {
+  id: string;
+  ticker: string;
+  action: 'BUY' | 'SELL';
+  price: number;
+  quantity: number;
+  tp?: number;
+  sl?: number;
+  timestamp: number;
+  status: 'OPEN' | 'CLOSED';
+  exitPrice?: number;
+  exitTimestamp?: number;
+}
+
+export async function submitPaperTrade(trade: Partial<PaperTrade>): Promise<PaperTrade> {
+  const res = await fetch(`${FINAL_WORKER_URL}/paper/trade`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(trade),
+  });
+  if (!res.ok) throw new Error('Failed to submit paper trade');
+  const data = await res.json();
+  return data.trade;
+}
+
+export async function fetchPaperPortfolio(): Promise<PaperTrade[]> {
+  const res = await fetch(`${FINAL_WORKER_URL}/paper/portfolio`);
+  if (!res.ok) throw new Error('Failed to fetch paper portfolio');
+  return res.json();
+}
+
+export async function closePaperTrade(id: string, exitPrice: number): Promise<PaperTrade> {
+  const res = await fetch(`${FINAL_WORKER_URL}/paper/close`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id, exitPrice }),
+  });
+  if (!res.ok) throw new Error('Failed to close paper trade');
+  const data = await res.json();
+  return data.trade;
+}
+
+// ─── Trade Extraction ─────────────────────────────────────────────────────────
+export async function extractTradeFromChat(chatText: string): Promise<Partial<PaperTrade> | null> {
+  const systemInstruction = `You are a Trading Signal Extractor. 
+Given a piece of technical analysis or advice from a chat, extract a structured trade setup.
+If no clear trade signal (Ticker, Action, Price) is found, return null.
+
+Rules:
+1. Base the 'price' on the 'Current Price' mentioned in the text. If not found, use the 'Entry' or 'Support' level.
+2. If a range is given for 'tp' or 'sl' (e.g., "$278.00 - $281.30"), pick the CLOSEST value to the entry price. 
+3. Output ONLY valid JSON.
+
+JSON Format:
+{
+  "ticker": "SYMBOL",
+  "action": "BUY" | "SELL",
+  "price": number,
+  "tp": number (optional),
+  "sl": number (optional)
+}`;
+
+  try {
+    const res = await fetch(`${FINAL_WORKER_URL}/gemini`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        systemInstruction,
+        context: "Extracted from chat context.",
+        userMessage: chatText,
+        history: [],
+        teachingMode: false
+      }),
+    });
+
+    if (!res.ok) return null;
+    const data = await res.json() as { response: string };
+    const cleaned = data.response.replace(/```json/g, '').replace(/```/g, '').trim();
+    if (cleaned.toLowerCase() === 'null') return null;
+    return JSON.parse(cleaned);
+  } catch (e) {
+    console.error("Trade extraction failed:", e);
+    return null;
   }
 }

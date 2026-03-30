@@ -7,11 +7,17 @@
 //   GET  /screener?rsiMin=0&rsiMax=30
 //   GET  /macro
 //   POST /gemini  { systemInstruction, context, userMessage, history, teachingMode }
+//   POST /paper/trade { ticker, action, price, quantity, tp, sl }
+//   GET  /paper/portfolio
+//   POST /paper/close { id, exitPrice }
 
 export interface Env {
   GEMINI_API_KEY: string;
-  FINNHUB_API_KEY: string;
+  FINNHUB_API_KEY?: string;
   STOCKSENSE_KV: KVNamespace;
+  WEBHOOK_SECRET?: string;
+  TELEGRAM_BOT_TOKEN?: string;
+  TELEGRAM_CHAT_ID?: string;
 }
 
 const CORS = {
@@ -75,28 +81,42 @@ async function fetchYahooQuote(ticker: string, kv: KVNamespace) {
   const cached = await kv.get(cacheKey);
   if (cached) return JSON.parse(cached);
 
-  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?interval=1d&range=2d`;
-  const res = await fetch(url, {
-    headers: { 'User-Agent': 'Mozilla/5.0', 'Accept': 'application/json' },
-  });
-  if (!res.ok) throw new Error(`Quote fetch error: ${res.status}`);
-  const data = await res.json() as any;
-  const r = data?.chart?.result?.[0];
-  const meta = r?.meta || {};
+  try {
+    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?interval=1d&range=2d`;
+    const res = await fetch(url, {
+      headers: { 'User-Agent': 'Mozilla/5.0', 'Accept': 'application/json' },
+    });
+    
+    if (!res.ok) {
+      if (cached) return JSON.parse(cached); // Return stale if available
+      throw new Error(`Quote API returned ${res.status}`);
+    }
 
-  const quote = {
-    ticker: ticker.toUpperCase(),
-    name: meta.shortName || meta.longName || ticker,
-    price: meta.regularMarketPrice || meta.previousClose || 0,
-    change: (meta.regularMarketPrice || 0) - (meta.previousClose || 0),
-    changePct: ((meta.regularMarketPrice || 0) - (meta.previousClose || 0)) / (meta.previousClose || 1) * 100,
-    volume: meta.regularMarketVolume || 0,
-    marketCap: meta.marketCap || undefined,
-    peRatio: undefined,
-  };
+    const data = await res.json() as any;
+    const r = data?.chart?.result?.[0];
+    const meta = r?.meta || {};
 
-  await kv.put(cacheKey, JSON.stringify(quote), { expirationTtl: 60 });
-  return quote;
+    const quote = {
+      ticker: ticker.toUpperCase(),
+      name: meta.shortName || meta.longName || ticker,
+      price: meta.regularMarketPrice || meta.previousClose || 0,
+      change: (meta.regularMarketPrice || 0) - (meta.previousClose || 0),
+      changePct: ((meta.regularMarketPrice || 0) - (meta.previousClose || 0)) / (meta.previousClose || 1) * 100,
+      volume: meta.regularMarketVolume || 0,
+      marketCap: meta.marketCap || undefined,
+      peRatio: undefined,
+      isStale: false,
+    };
+
+    await kv.put(cacheKey, JSON.stringify(quote), { expirationTtl: 60 });
+    return quote;
+  } catch (e) {
+    if (cached) {
+      const q = JSON.parse(cached);
+      return { ...q, isStale: true };
+    }
+    throw e;
+  }
 }
 
 // ─── Yahoo Finance Search ──────────────────────────────────────────────────────
@@ -252,6 +272,45 @@ async function fetchMacro(kv: KVNamespace) {
   });
 }
 
+// ─── Paper Trading ────────────────────────────────────────────────────────────
+interface PaperTrade {
+  id: string;
+  ticker: string;
+  action: 'BUY' | 'SELL';
+  price: number;
+  quantity: number;
+  tp?: number;
+  sl?: number;
+  timestamp: number;
+  status: 'OPEN' | 'CLOSED';
+  exitPrice?: number;
+  exitTimestamp?: number;
+}
+
+async function saveTrade(trade: PaperTrade, kv: KVNamespace) {
+  await kv.put(`trade:${trade.id}`, JSON.stringify(trade));
+}
+
+async function getPortfolio(kv: KVNamespace): Promise<PaperTrade[]> {
+  const list = await kv.list({ prefix: 'trade:' });
+  const trades = await Promise.all(
+    list.keys.map(async (k) => {
+      const val = await kv.get(k.name);
+      return val ? JSON.parse(val) : null;
+    })
+  );
+  return trades.filter(t => t !== null).sort((a, b) => b.timestamp - a.timestamp);
+}
+
+async function sendTelegramMessage(text: string, token: string, chatId: string) {
+  const url = `https://api.telegram.org/bot${token}/sendMessage`;
+  await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ chat_id: chatId, text, parse_mode: 'Markdown' }),
+  });
+}
+
 // ─── Router ───────────────────────────────────────────────────────────────────
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -322,6 +381,83 @@ export default {
         const body = await request.json() as any;
         const response = await callGemini(body, env.GEMINI_API_KEY);
         return json({ response });
+      }
+
+      // Paper Trading: Submit Trade
+      if (path === '/paper/trade' && request.method === 'POST') {
+        const body = await request.json() as any;
+        const trade: PaperTrade = {
+          id: crypto.randomUUID(),
+          ticker: body.ticker.toUpperCase(),
+          action: body.action,
+          price: Number(body.price),
+          quantity: Number(body.quantity || 1),
+          tp: body.tp ? Number(body.tp) : undefined,
+          sl: body.sl ? Number(body.sl) : undefined,
+          timestamp: Date.now(),
+          status: 'OPEN',
+        };
+        await saveTrade(trade, env.STOCKSENSE_KV);
+        return json({ success: true, trade });
+      }
+
+      // Paper Trading: Get Portfolio
+      if (path === '/paper/portfolio' && request.method === 'GET') {
+        const portfolio = await getPortfolio(env.STOCKSENSE_KV);
+        return json(portfolio);
+      }
+
+      // Paper Trading: Close Trade
+      if (path === '/paper/close' && request.method === 'POST') {
+        const body = await request.json() as any;
+        const tradeStr = await env.STOCKSENSE_KV.get(`trade:${body.id}`);
+        if (!tradeStr) return err('Trade not found', 404);
+        
+        const trade = JSON.parse(tradeStr) as PaperTrade;
+        trade.status = 'CLOSED';
+        trade.exitPrice = Number(body.exitPrice);
+        trade.exitTimestamp = Date.now();
+        await saveTrade(trade, env.STOCKSENSE_KV);
+        return json({ success: true, trade });
+      }
+
+      // TradingView Webhook
+      if (path === '/webhook' && request.method === 'POST') {
+        const body = await request.json() as any;
+        
+        // Simple Secret Check
+        const secret = env.WEBHOOK_SECRET || 'changeme';
+        if (body.secret !== secret) return err('Unauthorized Webhook', 401);
+
+        const systemInstruction = `You are a TradingView Signal Narrator. 
+Analyze the technical data from the TradingView alert and provide a professional, concise 2-3 sentence strategic rationale.
+Use the Cantonese 'Professional Expert' tone requested previously.
+Mention specific levels (Price, RSI, etc.) provided in the JSON.`;
+
+        const context = "TradingView Signal Alert.";
+        const userMessage = JSON.stringify(body);
+
+        const narrative = await callGemini({ systemInstruction, context, userMessage, history: [] }, env.GEMINI_API_KEY);
+
+        // ─── Log to KV for History ───────────────────────────────────────────
+        const signalId = crypto.randomUUID();
+        const signalLog = {
+          id: signalId,
+          ticker: body.ticker,
+          price: body.price,
+          narrative,
+          data: body,
+          timestamp: Date.now()
+        };
+        await env.STOCKSENSE_KV.put(`signal:${signalId}`, JSON.stringify(signalLog));
+
+        // Send to Telegram if configured
+        if (env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_CHAT_ID) {
+          const msg = `🔔 *TV Signal: ${body.ticker}*\n\n${narrative}\n\nPrice: $${body.price}`;
+          await sendTelegramMessage(msg, env.TELEGRAM_BOT_TOKEN, env.TELEGRAM_CHAT_ID);
+        }
+
+        return json({ success: true, narrative });
       }
 
       return err('Not found', 404);

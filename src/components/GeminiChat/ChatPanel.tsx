@@ -3,8 +3,9 @@ import { Send, Sparkles, BookOpen, X, Trash2 } from 'lucide-react';
 import type { AppState } from '../../lib/serializer';
 import { buildGeminiPayload } from '../../lib/serializer';
 import { parseGeminiResponse, type DrawingCommand, type AppAction } from '../../lib/chartDrawing';
-import { callGemini } from '../../lib/api';
+import { callGemini, extractTradeFromChat, submitPaperTrade } from '../../lib/api';
 import type { OHLCV } from '../../lib/indicators';
+import { TrendingUp, CheckCircle } from 'lucide-react';
 
 interface Message {
   id: string;
@@ -57,6 +58,7 @@ export default function GeminiChat({ appState, data, onClose, onDrawings, onActi
   ]);
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [isExtracting, setIsExtracting] = useState<string | null>(null); // messageId being extracted
   const [teachingMode, setTeachingMode] = useState(false);
   const [history, setHistory] = useState<Array<{ role: 'user' | 'model'; content: string }>>([]);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -103,8 +105,8 @@ export default function GeminiChat({ appState, data, onClose, onDrawings, onActi
       // Update history
       setHistory(prev => [
         ...prev,
-        { role: 'user', content: text.trim() },
-        { role: 'model', content: parsed.message },
+        { role: 'user' as const, content: text.trim() },
+        { role: 'model' as const, content: parsed.message },
       ].slice(-20)); // keep last 10 exchanges
 
     } catch (err) {
@@ -119,6 +121,27 @@ export default function GeminiChat({ appState, data, onClose, onDrawings, onActi
       setIsLoading(false);
     }
   }, [appState, data, history, teachingMode, isLoading, onDrawings, onAction]);
+
+  const handlePaperTrade = async (msgId: string, content: string) => {
+    setIsExtracting(msgId);
+    try {
+      const trade = await extractTradeFromChat(content);
+      if (trade) {
+        // Automatically submit with quantity 1 for now
+        await submitPaperTrade({ ...trade, quantity: 1 });
+        setMessages(prev => prev.map(m => m.id === msgId ? { ...m, tradeSubmitted: true } : m));
+        // Trigger a global event to refresh portfolio if needed
+        window.dispatchEvent(new CustomEvent('portfolioUpdate'));
+      } else {
+        alert("No clear trade signal found in this message.");
+      }
+    } catch (err) {
+      console.error("Paper trade failed:", err);
+      alert("Failed to process paper trade.");
+    } finally {
+      setIsExtracting(null);
+    }
+  };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -171,6 +194,29 @@ export default function GeminiChat({ appState, data, onClose, onDrawings, onActi
               {msg.actions && msg.actions.length > 0 && (
                 <div className="drawing-badge" style={{ background: 'var(--accent-dim)', color: 'var(--accent)' }}>
                   ⚡ {msg.actions.map(a => a.type).join(', ')}
+                </div>
+              )}
+
+              {msg.role === 'assistant' && msg.id !== '0' && (
+                <div className="message-footer" style={{ marginTop: 8, display: 'flex', justifyContent: 'flex-end' }}>
+                  { (msg as any).tradeSubmitted ? (
+                    <div className="trade-status-badge">
+                      <CheckCircle size={10} /> Trade Submitted
+                    </div>
+                  ) : (
+                    <button 
+                      className="paper-trade-btn" 
+                      onClick={() => handlePaperTrade(msg.id, msg.content)}
+                      disabled={isExtracting !== null}
+                    >
+                      {isExtracting === msg.id ? (
+                        <div className="spinner" style={{ width: 10, height: 10, borderWidth: 1 }} />
+                      ) : (
+                        <TrendingUp size={10} />
+                      )}
+                      Paper Trade
+                    </button>
+                  )}
                 </div>
               )}
             </div>

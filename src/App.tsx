@@ -1,11 +1,12 @@
 import { useState, useEffect, useCallback, useRef, useMemo, Component, type ReactNode } from 'react';
-import { BarChart2, Filter, Globe, Search as SearchIcon, Sparkles, TrendingUp, TrendingDown, AlertTriangle } from 'lucide-react';
+import { BarChart2, Filter, Globe, Search as SearchIcon, Sparkles, TrendingUp, AlertTriangle } from 'lucide-react';
 import ChartView from './components/Chart/ChartView';
 import SignalDecoder from './components/Chart/SignalDecoder';
 import GeminiChat from './components/GeminiChat/ChatPanel';
 import Watchlist from './components/Watchlist/Watchlist';
 import Screener from './components/Screener/Screener';
 import StrategyLab from './components/Strategy/StrategyLab';
+import Portfolio from './components/Portfolio/Portfolio';
 import { fetchOHLCV, fetchQuote, searchTickers, fetchNews, callGemini, type Quote, type SearchResult, type NewsItem } from './lib/api';
 import type { OHLCV } from './lib/indicators';
 import { getIndicatorSummary } from './lib/indicators';
@@ -14,7 +15,7 @@ import { buildGeminiPayload, type AppState } from './lib/serializer';
 import { parseGeminiResponse } from './lib/chartDrawing';
 import './index.css';
 
-type Tab = 'chart' | 'screener' | 'macro' | 'strategy';
+type Tab = 'chart' | 'screener' | 'macro' | 'strategy' | 'portfolio';
 type Timeframe = '1D' | '1W' | '1M' | '3M' | '1Y' | '5Y';
 const TIMEFRAMES: Timeframe[] = ['1D', '1W', '1M', '3M', '1Y', '5Y'];
 
@@ -85,6 +86,22 @@ export default function App() {
       .catch(console.error)
       .finally(() => setIsLoadingChart(false));
   }, [ticker, timeframe]);
+
+  // Real-time polling for current quote (60s)
+  useEffect(() => {
+    const interval = setInterval(() => {
+      if (ticker) {
+        fetchQuote(ticker)
+          .then(setQuote)
+          .catch(err => {
+            console.warn(`Polling failed for ${ticker}:`, err);
+            // If fetch fails, we keep the previous quote but mark it as stale if we can
+            setQuote(prev => prev ? { ...prev, isStale: true } : prev);
+          });
+      }
+    }, 60000); // Increased to 60s for stability
+    return () => clearInterval(interval);
+  }, [ticker]);
 
   // Load watchlist quotes
   useEffect(() => {
@@ -233,6 +250,9 @@ export default function App() {
           <button className={`nav-tab ${tab === 'strategy' ? 'active' : ''}`} onClick={() => setTab('strategy')}>
             <Sparkles size={12} /> Strategy Lab
           </button>
+          <button className={`nav-tab ${tab === 'portfolio' ? 'active' : ''}`} onClick={() => setTab('portfolio')}>
+            <TrendingUp size={12} /> Portfolio
+          </button>
         </nav>
 
         <button className={`gemini-btn ${showChat ? 'active' : ''}`} onClick={() => setShowChat(c => !c)}>
@@ -266,20 +286,18 @@ export default function App() {
             {/* Chart Area */}
             <div style={{ display: 'flex', flexDirection: 'column', flex: 1, overflow: 'hidden' }}>
               <div className="chart-toolbar">
-                <div className="ticker-display">
-                  <span className="ticker-symbol">{ticker}</span>
-                  {quote && (
-                    <>
-                      <span className={`ticker-price ${isUp ? 'positive' : 'negative'}`}>
-                        ${quote.price.toFixed(2)}
-                      </span>
-                      <span className={`ticker-change-badge ${isUp ? 'positive' : 'negative'}`}>
-                        {isUp ? <TrendingUp size={10} style={{ display: 'inline', marginRight: 2 }} /> : <TrendingDown size={10} style={{ display: 'inline', marginRight: 2 }} />}
-                        {quote.change >= 0 ? '+' : ''}{quote.change.toFixed(2)} ({quote.changePct >= 0 ? '+' : ''}{quote.changePct.toFixed(2)}%)
-                      </span>
-                    </>
-                  )}
-                </div>
+                {quote && (
+                  <div className={`current-price ${quote.isStale ? 'stale' : ''}`}>
+                    <div className="live-indicator-wrap" title={quote.isStale ? "Connection Lost - Showing Stale Data" : "Live Price Polling Every 60s"}>
+                      <div className={`live-dot ${quote.isStale ? 'offline' : ''}`} />
+                      <span>{quote.isStale ? 'Stale' : 'Live'}</span>
+                    </div>
+                    <span className="price-value">${quote.price.toFixed(2)}</span>
+                    <span className={`price-change ${isUp ? 'positive' : 'negative'}`}>
+                      {isUp ? '+' : ''}{quote.change.toFixed(2)} ({isUp ? '+' : ''}{quote.changePct.toFixed(2)}%)
+                    </span>
+                  </div>
+                )}
 
                 <div className="indicator-btns">
                   <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>Use internal TradingView tools for indicators &amp; drawing</span>
@@ -341,6 +359,8 @@ export default function App() {
         )}
 
         {tab === 'strategy' && <StrategyLab ticker={ticker} data={ohlcv} />}
+        
+        {tab === 'portfolio' && <Portfolio />}
       </main>
     </div>
     </ErrorBoundary>
